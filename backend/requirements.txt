@@ -1,0 +1,11 @@
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+faiss-cpu==1.16.1
+flask==3.1.3
+llama-cpp-python==0.3.38
+numpy>=2.0,<3
+onnxruntime>=1.20,<2
+pdfplumber==0.11.11
+rank-bm25==0.2.2
+requests>=2.32,<3
+tokenizers>=0.21,<1.0
+waitress>=3.0,<4

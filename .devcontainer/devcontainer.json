@@ -1,0 +1,17 @@
+{
+  "name": "AuroraStay QnA",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "forwardPorts": [
+    5000,
+    8501
+  ],
+  "portsAttributes": {
+    "5000": {
+      "label": "Flask API"
+    },
+    "8501": {
+      "label": "Streamlit UI"
+    }
+  },
+  "postStartCommand": "bash scripts/start_all.sh"
+}

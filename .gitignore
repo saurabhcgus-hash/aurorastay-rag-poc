@@ -1,0 +1,22 @@
+# secrets
+.env
+.env.*
+*.pem
+*.key
+secrets.toml
+credentials*.json
+
+# large or temporary files
+models/
+*.gguf
+*.onnx
+*.log
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# course material stays out of the public repository
+*.pdf
+evaluation.csv
+test.xlsx
