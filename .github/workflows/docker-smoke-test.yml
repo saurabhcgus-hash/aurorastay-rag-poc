@@ -19,7 +19,7 @@ jobs:
       - name: Ask one question over HTTP
         run: |
           curl -fsS -X POST http://localhost:5000/ask -H "Content-Type: application/json" -d '{"question": "What is the pet fee at ASH-ATL Midtown, and how many pets are allowed?"}' | tee answer.json
-          python3 -c "import json; r = json.load(open('answer.json')); assert '$75' in r['answer'] and r['citations'], r"
+          python3 -c "import json; r = json.load(open('answer.json')); assert '$75' in r['answer'] and r['citations'], r; print('::notice title=Answer from the Docker deployment::' + r['answer'])"
       - name: Start the frontend
         run: |
           docker compose up -d frontend

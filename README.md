@@ -47,4 +47,5 @@ Create a codespace on `main`. It installs the requirements and starts both servi
 
 - Internal proof of concept. It has no sign-in, so do not expose it to guests or the open internet beyond a short test.
 - The property matrix covers 6 of 18 properties. Live property profiles, reservation confirmations and signed contracts always take precedence.
+- Known issues from the held-out test: an answer can leave out an amount or condition that is present in its sources, and one agency-booking answer was wrong. Staff must read the passages shown with each answer.
 - It does not replace emergency procedures, legal advice or a manager's approval.

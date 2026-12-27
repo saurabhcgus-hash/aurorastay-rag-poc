@@ -41,27 +41,34 @@ def extract_blocks(path):
             blocks += sorted(items, key=lambda b: b["top"])
     return title, code, blocks
 
+
 def split_sentences(text):
     """Split text at sentence ends that are followed by a capital letter."""
     return [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text) if s]
 
-def split_text(paragraphs, count, max_tokens, overlap):
-    """Pack paragraphs, or sentences of long paragraphs, into chunks and carry whole sentences over as overlap."""
-    units = []
+def split_text(paragraphs, count, max_tokens, overlap, min_tokens=30):
+    """One chunk per paragraph. Very short paragraphs are joined to the next one; long ones are split at sentences with overlap."""
+    joined = []
     for paragraph in paragraphs:
-        units += [paragraph] if count(paragraph) <= max_tokens // 2 else split_sentences(paragraph)
-    chunks, current = [], []
-    for unit in units:
-        if current and count(" ".join(current + [unit])) > max_tokens:
-            chunks.append(" ".join(current))
-            carried = []
-            for sentence in reversed(split_sentences(" ".join(current))):
-                if count(" ".join([sentence] + carried)) > overlap:
-                    break
-                carried.insert(0, sentence)
-            current = carried
-        current.append(unit)
-    return chunks + ([" ".join(current)] if current else [])
+        if joined and count(joined[-1]) < min_tokens:
+            joined[-1] += " " + paragraph
+        else:
+            joined.append(paragraph)
+    chunks = []
+    for paragraph in joined:
+        current = []
+        for sentence in split_sentences(paragraph):
+            if current and count(" ".join(current + [sentence])) > max_tokens:
+                chunks.append(" ".join(current))
+                carried = []
+                for previous in reversed(current):              # whole sentences are carried over, never fragments
+                    if count(" ".join([previous] + carried)) > overlap:
+                        break
+                    carried.insert(0, previous)
+                current = carried
+            current.append(sentence)
+        chunks.append(" ".join(current))
+    return chunks
 
 def row_to_text(header, row, note=""):
     """Write a table row as 'header: value' pairs, splitting the combined check-in / check-out column."""

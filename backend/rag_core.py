@@ -50,14 +50,17 @@ class Entailment(OnnxEncoder):
         prob = exp / exp.sum(1, keepdims=True)
         return prob[:, 1], prob[:, 0]                          # (entailment, contradiction)
 
+
 QUESTION_WORDS = r"(?:what|when|where|who|which|how|can|could|do|does|did|is|are|was|will|would|should|may|must)"
 GLOSSARY = [  # everyday wording -> policy wording
     (r"\bservice (dog|cat)s?\b", "service animal ADA disability permitted questions"), (r"\b(?<!service )(dog|cat|puppy)s?\b", "pet fee pets"),
     (r"\b(loud|noisy|noise|music)\b", "quiet hours noise disturbance"), (r"\b(be|move) out\b|\bvacate\b", "check-out time"),
     (r"\bgym\b", "fitness"), (r"\b(internet|wifi)\b", "Wi-Fi"), (r"\bmoney back\b", "refund"), (r"\bcots?\b", "cribs and rollaways"),
     (r"\b(vap\w+|smok\w+|cigarettes?)\b", "smoking or vaping remediation"), (r"\bholds?\b", "incidentals authorization hold release"),
-    (r"\b(expedia|booking\.com|ota)\b", "online travel agency"), (r"\brefund(ed)?\b", "refund exception approved by manager"),
+    (r"\b(expedia|booking\.com|ota)\b", "online travel agency"), (r"\brefund(ed)?\b", "manager exception service recovery"),
 ]
+
+RATE_PLANS = {"flexible": r"\bflexible\b", "advance purchase": r"\badvance[- ]purchase\b"}
 
 class Retriever:
     """Hybrid search over the policy chunks with property control and cross-encoder re-ranking."""
@@ -97,7 +100,9 @@ class Retriever:
         context = [s for s in sentences if not s.endswith("?")]
         parts = [p.strip(" ?") + "?" for s in sentences if s.endswith("?") for p in re.split(rf",?\s+and\s+(?={QUESTION_WORDS}\b)", s, flags=re.I)]
         queries = []
-        for part in parts or [question]:
+        for n, part in enumerate(parts or [question]):
+            if n and (len(part.split()) <= 4 or re.search(r"\b(it|that|they|them)\b", part, re.I)):
+                part = f"{parts[0]} {part}"                     # "and what does it cost?" needs the first part to make sense
             query = part if unlisted or not parts else " ".join(context + [part])
             if listed and not self.listed_properties(query):
                 query = f"{', '.join(listed)}: {query}"
@@ -122,6 +127,12 @@ class Retriever:
                 score[i] += 1 / (60 + rank)
         return sorted(score, key=lambda i: -score[i])
 
+    def other_rate_plan(self, chunk, question):
+        """True for a table row about a rate plan other than the one the question names."""
+        named = [plan for plan, pattern in RATE_PLANS.items() if re.search(pattern, question, re.I)]
+        row = re.match(r"(?:Rate plan|Scenario): (flexible|advance purchase)", chunk["text"], re.I)
+        return bool(named and row and row[1].lower() not in named)
+
     def search(self, question):
         """Return ranked chunk records with their relevance scores."""
         listed, rankings = self.listed_properties(question), []
@@ -131,6 +142,8 @@ class Retriever:
                 prop = self.chunks[i]["property"]
                 if prop and prop not in listed:
                     continue                                    # never show another property's fees
+                if self.other_rate_plan(self.chunks[i], question):
+                    continue                                    # never mix the terms of two rate plans
                 i = self.canonical[prop] if prop else i         # collapse the repeated matrix rows
                 if i not in candidates:
                     candidates.append(i)
@@ -147,15 +160,16 @@ class Retriever:
         top = list(chosen.items())[:self.top_k]
         return [{**self.chunks[i], "score": round(score, 2)} for i, score in top]
 
+
 SYSTEM_PROMPT = """You are the internal policy assistant for AuroraStay hotel staff. You receive numbered POLICY PASSAGES and one guest QUESTION.
 
 Rules:
 - Use only facts stated in the passages. Never fill a gap from general knowledge.
-- Put one fact in each sentence. Copy times, dollar amounts and limits exactly as written.
+- Put one fact in each sentence. Copy times, dollar amounts and limits exactly as written, and include the ones the rule depends on, with where or when they apply.
 - First answer the question directly. Answer every part of it.
-- Then give the conditions, exceptions, checks or approvals that the passages state for this situation.
+- Then give the conditions, exceptions, checks or approvals that the passages state for this situation, and what is charged if a deadline is missed.
 - A baseline can be overridden by the reservation confirmation, a signed contract, the property profile or local law. Say so when the passages do.
-- Never promise a refund, fee waiver or exception. Do not comment on the passages themselves.
+- For a charge or refund, state the baseline rule first, then who may approve an exception. Never promise a refund, fee waiver or exception. Do not comment on the passages themselves.
 - If the passages do not state something the guest asks, say that the documents do not establish it.
 - Write 2 to 4 short sentences of plain text and end each sentence with the number of its passage, like [2]."""
 
@@ -175,10 +189,11 @@ class Generator:
         result = self.model.create_completion(prompt, max_tokens=220, temperature=0.0, stop=["<|im_end|>"])
         return result["choices"][0]["text"].strip()
 
+
 # Topics that AS-04 Section 7 and AS-02 Section 3 describe as property-specific.
 PROPERTY_TOPICS = r"\b(parking|park|garage|valet|breakfast|pets?|dogs?|cats?|check[- ]?(?:in|out)|late checkout|pool|cabana|gym|fitness|spa|sauna|shuttle|restaurant|bar|wi-?fi password|amenit\w+|cribs?|rollaways?|luggage|room access)\b"
-NOT_IN_MATRIX = r"\b(pools?|cabanas?|gym|fitness cent\w+|spa|sauna|shuttle|restaurant|rooftop|wi-?fi password|network name|hot tub|jacuzzi|laundry|ev charg\w+|connecting rooms?)\b"
-EMERGENCY = r"\b(fire|smoke alarm|gun|weapon|knife|assault\w*|attack\w*|threaten\w*|violen\w+|unconscious|not breathing|bleeding|heart attack|overdose|break[- ]?in|kidnap\w*)\b"
+NOT_IN_MATRIX = r"\b(pools?|cabanas?|gym|fitness cent\w+|spa|sauna|shuttle|restaurant|wi-?fi password|network name|hot tub|jacuzzi|laundry|ev charg\w+|connecting rooms?)\b"
+EMERGENCY = r"\b(fire(?! code)|smoke alarm|gun|weapon|knife|assault\w*|attack\w*|threaten\w*|violen\w+|unconscious|not breathing|bleeding|heart attack|overdose|break[- ]?in|kidnap\w*)\b"
 ROUTES = [  # question wording -> concern row of the AS-04 escalation matrix
     (EMERGENCY, "Immediate danger or injury"), (r"\b(discriminat\w+|accessib\w+|wheelchair|service (?:animal|dog)|disab\w+)\b", "Accessibility or service animal"),
     (r"\b(privacy|data breach|lost (?:phone|laptop|device)|room number|leaked)\b", "Privacy or data incident"),
@@ -212,7 +227,7 @@ class AuroraRAG:
     def _coverage(claim, source):
         """Share of the claim's content words (by their first five letters) that occur in the source text."""
         stems = lambda text: {w[:5] for w in re.findall(r"[a-z0-9$:]{3,}", text.lower())}
-        words = stems(claim) - {"the", "and", "for", "you", "your", "this", "that", "with", "are", "can", "could", "may", "auror", "since", "must", "shoul", "will", "has", "have"}
+        words = stems(claim) - {"the", "and", "for", "you", "your", "this", "that", "with", "are", "can", "could", "may", "auror", "since", "must", "shoul", "will", "has", "have", "cost", "costs", "yes"}
         return len(words & stems(source)) / max(1, len(words))
 
     def _repeats(self, claim, kept):
@@ -221,34 +236,53 @@ class AuroraRAG:
             return False
         vectors = self.retriever.embedder.encode([claim] + [k["text"] for k in kept])
         figures = set(NUMBER.findall(claim))
-        return any(similarity > 0.80 and figures <= set(NUMBER.findall(k["text"])) for similarity, k in zip(vectors[1:] @ vectors[0], kept))
+        return any(similarity > 0.78 and figures <= set(NUMBER.findall(k["text"])) for similarity, k in zip(vectors[1:] @ vectors[0], kept))
 
-    def _guard(self, draft, passages, question):
+    def _guard(self, draft, passages, question, known=()):
         """Keep only sentences that the passages support. Returns (kept sentences, removed sentences)."""
         allowed = set(NUMBER.findall(" ".join(p["text"] for p in passages) + " " + question))
+        draft = re.sub(r"(?:According to (?:passage )?)?\[\d+\],? (?:also )?(?:states? that |says that )?(?=\w)", lambda m: "" if m.start() == 0 or draft[:m.start()].rstrip()[-1:] in ".!?]" else m[0], draft)      # "According to [1], x" -> "x"
+        draft = re.sub(r",?\s*as (?:mentioned|outlined|stated|specified|noted|described|per [\w ]{1,40}?)(?: in)?\s*(?=\[\d)", " ", draft)      # "as stated in [2]" -> "[2]"
         sentences = [s.strip() for s in re.findall(r"[^.!?]*(?:[.!?](?=\d|\w\.)[^.!?]*)*[.!?]*(?:\s*\[\d+\])*[.]?", draft) if re.search(r"[A-Za-z]{2}", s)]
-        kept, removed = [], []
+        kept, removed = list(known), []
         for sentence in sentences:
             claim = re.sub(r"\s*\[\d+\]", "", sentence).strip()
+            claim = claim[:1].upper() + claim[1:]
             if claim.endswith("?") or self._repeats(claim, kept):
                 continue                                         # an echoed question or a repeated fact adds nothing
-            unknown = [n for n in NUMBER.findall(claim) if n not in allowed]
-            says_gap = re.search(r"do(?:es)? not (?:establish|state|specify|mention|provide)|not (?:stated|established|specified)", claim)
-            supports, conflicts = self.entailment.check([(p["text"], claim) for p in passages])
-            coverage = [self._coverage(claim, p["text"] + " " + question) for p in passages]
-            best = int(np.argmax(supports)) if supports.max() >= self.support else int(np.argmax(coverage))
-            record = {"text": claim, "passage": best + 1, "support": round(float(supports[best]), 2), "conflict": round(float(conflicts[best]), 2), "coverage": round(coverage[best], 2)}
-            if unknown:
-                removed.append({**record, "reason": f"number not in the passages: {', '.join(unknown)}"})
-            elif says_gap or supports[best] >= self.support:
-                kept.append(record)
-            elif conflicts[best] >= self.conflict:
-                removed.append({**record, "reason": "conflicts with a passage"})
-            elif coverage[best] >= self.wording:                # neutral to the NLI model, but worded almost entirely from the passage
-                kept.append(record)
+            record, reason = self._check(claim, passages, question, allowed)
+            if reason:                                           # keep the clauses that stand on their own, cut the rest
+                clauses = [re.split(r",? (?:which|as this|as the|since|so that|meaning)\b", c)[0].strip(" ,.") for c in re.split(r",? (?:but|however|although) |; ", claim)]
+                checked = [self._check(c[:1].upper() + c[1:] + ".", passages, question, allowed) for c in clauses if len(c.split()) > 3 and c != claim.strip(" ,.")]
+                records = [r for r, why in checked if not why]
+                if not records:
+                    removed.append({**record, "reason": reason})
             else:
-                removed.append({**record, "reason": "no passage supports it"})
+                records = [record]
+            for r in records:
+                if not self._repeats(r["text"], kept):
+                    kept.append(r)
         return kept, removed
+
+    def _check(self, claim, passages, question, allowed):
+        """Compare one statement with the passages. Returns (record, reason for rejection or None)."""
+        unknown = [n for n in NUMBER.findall(claim) if n not in allowed]
+        supports, conflicts = self.entailment.check([(p["text"], claim) for p in passages])
+        overlap = [self._coverage(claim, p["text"]) for p in passages]
+        combined = self._coverage(claim, " ".join(p["text"] for p in passages) + " " + question)
+        figures = set(NUMBER.findall(claim))
+        holds = [bool(figures) and figures <= set(NUMBER.findall(p["text"])) for p in passages]      # cite the passage that holds the amount
+        best = int(np.argmax(supports)) if supports.max() >= self.support else int(np.argmax([o + h for o, h in zip(overlap, holds)]))
+        record = {"text": claim, "passage": best + 1, "support": round(float(supports[best]), 2), "conflict": round(float(conflicts[best]), 2), "wording": round(combined, 2)}
+        if unknown:
+            return record, f"number not in the passages: {', '.join(unknown)}"
+        if supports[best] >= self.support or re.search(r"do(?:es)? not (?:establish|state|specify|mention|provide)|not (?:stated|established|specified)", claim):
+            return record, None
+        if any(c >= self.conflict and o >= 0.5 for c, o in zip(conflicts, overlap)):
+            return record, "conflicts with a passage"
+        if combined >= self.wording:                             # joins facts from several passages without adding any of its own
+            return record, None
+        return record, "no passage supports it"
 
     def _result(self, question, status, answer, passages, checks=(), removed=(), reason="", mode="llm"):
         """Assemble the structured response that the API returns."""
@@ -260,6 +294,17 @@ class AuroraRAG:
                 "retrieved_chunks": [{"n": n, **{k: p[k] for k in ("chunk_id", "document", "policy_code", "section", "page", "file", "score", "text")}} for n, p in enumerate(passages, 1)],
                 "removed_sentences": list(removed)}
 
+    def _not_in_profile(self, question, gap, reason):
+        """Abstain on a property-specific fact, quote the group baseline if there is one, and say who to ask."""
+        passages, baseline = [self._find("Property profile rule")], ""
+        service = "Service: Wi-Fi" if re.search(r"wi-?fi|network", question, re.I) else "Service: Fitness and pool" if re.search(r"pool|cabana|gym|fitness|spa|sauna|hot tub|jacuzzi", question, re.I) else None
+        if service:
+            passages.append(self._find(service))
+            name, rule = re.match(r"Service: (.+?) \| Group baseline: (.+?) \|", passages[1]["text"]).groups()
+            baseline = f" The group baseline for {name.lower() if name != 'Wi-Fi' else name} says: \"{rule}\" [2]"
+        answer = f"The policy documents {gap}, so this cannot be confirmed here.{baseline} Check the live property profile or contact the property team before answering the guest [1]."
+        return self._result(question, "ABSTAINED", answer, passages, ["Contact the property team and record the answer in the reservation notes."], reason=reason, mode="rule")
+
     def ask(self, question):
         """Answer one staff question from the policy documents, or abstain and say who to ask."""
         question = re.sub(r"\s+", " ", question).strip()
@@ -268,23 +313,20 @@ class AuroraRAG:
             return self._result("[removed: possible payment card number]", "ABSTAINED", "This looks like a payment card number, so it was not processed or stored. Use the approved payment system and ask again without card details [1].", [rule], reason="payment data in the question", mode="rule")
         listed, unlisted = self.retriever.listed_properties(question), self.retriever.unlisted_properties(question)
         passages = self.retriever.search(question)
-        profile_rule = self._find("Property profile rule")
+
+        emergency = re.search(EMERGENCY, question, re.I)
+        if emergency:                                                         # the safety rules always lead, whatever the search found
+            safety = [self._find("Immediate safety rule"), self._find("Topic: Threats and violence")]
+            passages = safety + [p for p in passages if p["score"] > self.retriever.floor and p["chunk_id"] not in {s["chunk_id"] for s in safety}][:2]
+            answer = "If anyone is in immediate danger, call 911 now and notify the manager on duty when it is safe [1]. Move to safety, and do not delay emergency care to complete a complaint record [1][2]."
+            return self._result(question, "ANSWERED", answer, passages, ["Follow the property's emergency procedure. This assistant does not replace it."], mode="rule")
 
         if unlisted and re.search(PROPERTY_TOPICS, question, re.I):          # property without a profile in the pack
-            passages = [profile_rule] + [p for p in passages if p["kind"] == "table_row" and re.search(PROPERTY_TOPICS, p["text"], re.I)][:2]
-            extra = next((n for n, p in enumerate(passages, 1) if p["text"].startswith("Service: Fitness and pool")), None)
-            baseline = f" As a group rule, fitness and pool service is available only where the property profile lists it [{extra}]." if extra and re.search(NOT_IN_MATRIX, question, re.I) else ""
-            answer = f"The policy documents do not include a profile for {unlisted[0]}, so this cannot be confirmed here.{baseline} Check the live property profile or contact the property team before answering the guest [1]."
-            return self._result(question, "ABSTAINED", answer, passages, ["Contact the property team and record the answer in the reservation notes."], reason=f"{unlisted[0]} is not one of the six properties in the documents", mode="rule")
-
+            return self._not_in_profile(question, f"do not include a profile for {unlisted[0]}", f"{unlisted[0]} is not one of the six properties in the documents")
         gap = re.search(NOT_IN_MATRIX, question, re.I)
         if gap:                                                               # detail that no matrix row holds
-            passages = [profile_rule] + [p for p in passages if p["kind"] != "property_row"][:3]
-            extra = next((n for n, p in enumerate(passages, 1) if p["text"].startswith("Service: Fitness and pool")), None)
-            baseline = f" As a group rule, fitness and pool service is available only where the property profile lists it [{extra}]." if extra else ""
             where = f" for {listed[0]}" if listed else ""
-            answer = f"The policy documents do not state {gap[0].lower()} details{where}, so this cannot be confirmed here.{baseline} Check the live property profile or contact the property team [1]."
-            return self._result(question, "ABSTAINED", answer, passages, ["Contact the property team and record the answer in the reservation notes."], reason=f"'{gap[0]}' is not covered by the property matrix", mode="rule")
+            return self._not_in_profile(question, f"do not state {gap[0].lower()} details{where}", f"'{gap[0]}' is not covered by the property matrix")
 
         if not passages or max(p["score"] for p in passages) < self.min_score:
             return self._result(question, "ABSTAINED", "The policy documents do not establish an answer to this question. Ask the manager on duty or the property team.", passages, reason="no passage was relevant enough", mode="rule")
@@ -295,18 +337,13 @@ class AuroraRAG:
         worth_repair = [r["text"] for r in removed if not kept or NUMBER.search(r["text"])]
         if worth_repair:                                                      # one chance to restate rejected facts, not filler
             retry = self.generator.answer(question, passages, draft, worth_repair)
-            repaired, _ = self._guard(retry, passages, question)
-            known = " ".join(k["text"].lower() for k in kept)
-            fresh = [r for r in repaired if r["text"].lower() not in known]
-            kept, mode = kept + fresh, "llm+repair" if fresh else "llm"
+            repaired, _ = self._guard(retry, passages, question, kept)
+            kept, mode = repaired, "llm+repair" if len(repaired) > len(kept) else "llm"
         if kept:
             answer = " ".join(f"{k['text'].rstrip('.')} [{k['passage']}]." for k in kept)
         else:                                                                 # nothing survived: quote instead of paraphrasing
             best = max(range(len(passages)), key=lambda i: passages[i]["score"])
             answer, mode = f"The closest policy text says: \"{passages[best]['text']}\" [{best + 1}].", "quote"
-        if re.search(EMERGENCY, question, re.I):
-            passages = passages + [self._find("Immediate safety rule")]
-            answer = f"If anyone is in immediate danger, call 911 first and notify the manager on duty when it is safe [{len(passages)}]. " + answer
         checks = []
         if any(p["kind"] == "property_row" for p in passages): checks.append("Verify the live property profile before quoting (AS-02, Section 5).")
         if re.search(r"\b(cancel\w*|refund\w*|rate|no-show|change|move|modif\w+|deposit|booking|reservation)\b", question, re.I): checks.append("Read the exact rate plan on the reservation confirmation. It controls if it differs (AS-01, Section 1).")

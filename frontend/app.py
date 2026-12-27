@@ -61,7 +61,7 @@ with st.sidebar:
     st.write(backend_status())
     st.subheader("Try an example")
     for example in EXAMPLES:
-        if st.button(example, use_container_width=True):
+        if st.button(example, width="stretch"):
             st.session_state["question"] = example
     st.subheader("What it covers")
     st.write("Group-wide rules, plus check-in, parking, pets and breakfast for six properties. For anything else, ask the property team.")

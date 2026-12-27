@@ -42,7 +42,3 @@ def fetch_model(key, files=MODEL_FILES, folder=None):
     if digest.hexdigest() != sha:
         raise ValueError(f"Checksum mismatch for {key}. Delete {path} and download it again.")
     return path
-
-if __name__ == "__main__":      # used at image build time: python model_store.py
-    for model_key in MODEL_FILES:
-        print("ready:", fetch_model(model_key))
